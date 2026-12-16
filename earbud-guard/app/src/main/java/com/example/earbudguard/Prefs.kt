@@ -5,11 +5,13 @@ import android.content.Context
 internal object Prefs {
     private const val FILE = "earbud_guard_settings"
 
-    const val KEY_TARGET_ADDRESS = "target_address"
-    const val KEY_TARGET_NAME = "target_name"
+    const val KEY_TARGET_MAC = "target_mac"
     const val KEY_MONITORING = "monitoring"
+    const val KEY_MONITOR_STATUS = "monitor_status"
 
-    const val KEY_LAST_DEVICE = "last_device"
+    const val KEY_LAST_MAC = "last_mac"
+    const val KEY_LAST_SEEN_AT = "last_seen_at"
+    const val KEY_LAST_RSSI = "last_rssi"
     const val KEY_LAST_DISCONNECTED_AT = "last_disconnected_at"
     const val KEY_LAST_HAS_LOCATION = "last_has_location"
     const val KEY_LAST_LATITUDE = "last_latitude"
@@ -21,6 +23,5 @@ internal object Prefs {
 }
 
 internal object MonitorContract {
-    const val EXTRA_ADDRESS = "com.example.earbudguard.EXTRA_ADDRESS"
-    const val EXTRA_NAME = "com.example.earbudguard.EXTRA_NAME"
+    const val EXTRA_MAC = "com.example.earbudguard.EXTRA_MAC"
 }

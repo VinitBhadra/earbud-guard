@@ -5,7 +5,6 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
@@ -19,14 +18,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import java.text.DateFormat
@@ -34,16 +33,14 @@ import java.util.Date
 import java.util.Locale
 
 class MainActivity : Activity() {
-    private lateinit var deviceSpinner: Spinner
+    private lateinit var macInput: EditText
     private lateinit var statusTitle: TextView
     private lateinit var statusBody: TextView
-    private lateinit var deviceHint: TextView
+    private lateinit var scanInfo: TextView
     private lateinit var startButton: Button
     private lateinit var lastEventText: TextView
     private lateinit var mapButton: Button
-
-    private var pairedDevices: List<BluetoothDevice> = emptyList()
-    private var pendingStartAfterPermission = false
+    private var pendingPermissionReturn = false
 
     private val ink = Color.rgb(32, 37, 50)
     private val muted = Color.rgb(102, 111, 128)
@@ -64,15 +61,14 @@ class MainActivity : Activity() {
         }
 
         buildUi()
-        refreshDevices()
-        updateMonitoringStatus()
+        macInput.setText(Prefs.get(this).getString(Prefs.KEY_TARGET_MAC, "") ?: "")
+        refreshStatus()
         renderLastEvent()
     }
 
     override fun onResume() {
         super.onResume()
-        refreshDevices()
-        updateMonitoringStatus()
+        refreshStatus()
         renderLastEvent()
     }
 
@@ -90,71 +86,68 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val title = text("Earbud Guard", 28f, ink, bold = true)
-        header.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val badge = text("ANDROID MVP", 11f, accent, bold = true).apply {
-            setPadding(dp(11), dp(7), dp(11), dp(7))
+        header.addView(text("Earbud Guard", 28f, ink, bold = true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(text("BLE", 12f, accent, bold = true).apply {
+            setPadding(dp(12), dp(7), dp(12), dp(7))
             background = rounded(paleAccent, dp(30).toFloat())
-        }
-        header.addView(badge)
+        })
         content.addView(header)
-
         content.addView(text(
-            "Get an alert when your earbuds disconnect, with the phone’s last location.",
+            "Watch for your earbud’s BLE advertisement—pairing is not required.",
             15f,
             muted
-        ).apply {
-            setPadding(0, dp(8), 0, dp(22))
-        })
+        ).apply { setPadding(0, dp(8), 0, dp(22)) })
 
         val statusCard = card(content)
         statusTitle = text("Not monitoring", 19f, ink, bold = true)
-        statusBody = text("Choose your paired earbuds and start monitoring while they are connected.", 14f, muted)
+        statusBody = text("Enter the earbud’s BLE MAC address and start the watcher.", 14f, muted)
+        scanInfo = text("No BLE signal recorded yet.", 13f, muted)
         statusCard.addView(statusTitle)
         statusCard.addView(statusBody.apply { setPadding(0, dp(7), 0, 0) })
+        statusCard.addView(scanInfo.apply { setPadding(0, dp(8), 0, 0) })
 
-        val deviceCard = card(content)
-        deviceCard.addView(text("Paired Bluetooth device", 17f, ink, bold = true))
-        deviceSpinner = Spinner(this).apply {
-            val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54))
-            params.topMargin = dp(10)
-            layoutParams = params
+        val addressCard = card(content)
+        addressCard.addView(text("BLE MAC address", 17f, ink, bold = true))
+        macInput = EditText(this).apply {
+            hint = "AA:BB:CC:DD:EE:FF"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            singleLine = true
+            textSize = 17f
+            setTextColor(ink)
+            setHintTextColor(Color.rgb(145, 151, 165))
+            setPadding(dp(13), dp(10), dp(13), dp(10))
+            background = rounded(Color.rgb(247, 248, 252), dp(12).toFloat(), Color.rgb(225, 228, 236))
         }
-        deviceCard.addView(deviceSpinner)
-        deviceHint = text("Pair your earbuds in Android Bluetooth settings first.", 13f, muted).apply {
-            setPadding(0, dp(5), 0, dp(10))
-        }
-        deviceCard.addView(deviceHint)
+        addressCard.addView(macInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)).apply {
+            topMargin = dp(10)
+        })
+        addressCard.addView(text(
+            "Use the stable address shown by a BLE scanner. The earbud must be advertising; a rotating/private MAC may not match.",
+            13f,
+            muted
+        ).apply { setPadding(0, dp(8), 0, dp(12)) })
 
-        val buttonRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val refreshButton = button("Refresh", paleAccent, accent)
-        refreshButton.setOnClickListener { refreshDevices() }
-        buttonRow.addView(refreshButton, LinearLayout.LayoutParams(0, dp(50), 1f).apply { rightMargin = dp(8) })
-
-        startButton = button("Start monitoring", accent, Color.WHITE)
+        startButton = button("Start BLE monitoring", accent, Color.WHITE)
         startButton.setOnClickListener { onStartOrStopClicked() }
-        buttonRow.addView(startButton, LinearLayout.LayoutParams(0, dp(50), 1.45f).apply { leftMargin = dp(8) })
-        deviceCard.addView(buttonRow)
+        addressCard.addView(startButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)))
 
         val eventCard = card(content)
-        eventCard.addView(text("Latest disconnect", 17f, ink, bold = true))
-        lastEventText = text("No disconnect captured yet.", 14f, muted).apply {
+        eventCard.addView(text("Last missing-device alert", 17f, ink, bold = true))
+        lastEventText = text("No alert recorded yet.", 14f, muted).apply {
             setPadding(0, dp(9), 0, dp(8))
         }
         eventCard.addView(lastEventText)
-        mapButton = button("Open last location in Maps", paleAccent, accent).apply {
+        mapButton = button("Open phone’s last location in Maps", paleAccent, accent).apply {
             visibility = View.GONE
             setOnClickListener { openLastLocation() }
         }
         eventCard.addView(mapButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
 
         val limitsCard = card(content)
-        limitsCard.addView(text("A quick note", 16f, ink, bold = true))
+        limitsCard.addView(text("How the 10-second alert works", 16f, ink, bold = true))
         limitsCard.addView(text(
-            "This saves the phone’s location when Bluetooth disconnects—it does not GPS-track the earbuds after they are out of range. A disconnect can also mean the buds were switched off or the link briefly dropped. Keep Bluetooth, Location, and notifications on; Android shows an ongoing notification while monitoring.",
+            "The app keeps one MAC-filtered BLE scan active and checks for a signal. If it has not seen the address for 10 seconds, it saves the phone’s location and alerts once. When the signal returns, monitoring arms again. This is not GPS tracking of the earbuds; the phone location is only the point where the BLE signal was lost.",
             13f,
             muted
         ).apply { setPadding(0, dp(8), 0, 0) })
@@ -164,28 +157,38 @@ class MainActivity : Activity() {
         if (isMonitorServiceRunning()) {
             stopService(Intent(this, MonitorService::class.java))
             statusTitle.text = "Stopping monitoring…"
-            statusBody.text = "The background watcher is being stopped."
-            startButton.text = "Start monitoring"
+            statusBody.text = "The BLE watcher is being stopped."
+            startButton.text = "Start BLE monitoring"
+            return
+        }
+
+        val mac = normalizeMac(macInput.text.toString())
+        if (mac == null) {
+            showToast("Enter a valid MAC like AA:BB:CC:DD:EE:FF.")
             return
         }
 
         val missing = permissionsToRequest()
         if (missing.isNotEmpty()) {
-            pendingStartAfterPermission = true
+            pendingPermissionReturn = true
             requestPermissions(missing, REQUEST_PERMISSIONS)
             return
         }
-        startMonitoringNow()
+        startMonitoringNow(mac)
     }
 
-    private fun startMonitoringNow() {
-        pendingStartAfterPermission = false
+    private fun startMonitoringNow(mac: String) {
+        pendingPermissionReturn = false
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) {
+            showToast("This phone does not support Bluetooth Low Energy scanning.")
+            return
+        }
 
         val locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         if (!locationManager.isLocationEnabled) {
             AlertDialog.Builder(this)
                 .setTitle("Turn on Location")
-                .setMessage("Location must be enabled so the app can save the phone’s location when the earbuds disconnect.")
+                .setMessage("Location must be enabled so the app can save the phone’s position when the BLE signal disappears.")
                 .setPositiveButton("Open settings") { _, _ ->
                     startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
                 }
@@ -194,57 +197,37 @@ class MainActivity : Activity() {
             return
         }
 
-        val bluetoothAdapter = getBluetoothAdapter()
-        if (bluetoothAdapter == null) {
+        val adapter = bluetoothAdapter()
+        if (adapter == null) {
             showToast("This phone does not expose a Bluetooth adapter.")
             return
         }
-        if (!bluetoothAdapter.isEnabled) {
-            AlertDialog.Builder(this)
-                .setTitle("Turn on Bluetooth")
-                .setMessage("Bluetooth needs to be on to notice when the selected earbuds disconnect.")
-                .setPositiveButton("Bluetooth settings") { _, _ ->
-                    startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-            return
-        }
-
-        val index = deviceSpinner.selectedItemPosition - 1 // Row 0 is the explicit "choose" prompt.
-        val device = pairedDevices.getOrNull(index)
-        if (device == null) {
-            showToast("Select your earbuds from the list first.")
-            return
-        }
-
-        val address: String
-        val name: String
         try {
-            address = device.address
-            name = device.name?.takeIf { it.isNotBlank() } ?: "Bluetooth earbuds"
+            if (!adapter.isEnabled) {
+                AlertDialog.Builder(this)
+                    .setTitle("Turn on Bluetooth")
+                    .setMessage("Bluetooth must be on to scan for the earbud’s BLE address.")
+                    .setPositiveButton("Bluetooth settings") { _, _ ->
+                        startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+                return
+            }
         } catch (_: SecurityException) {
             showToast("Allow Nearby devices access, then try again.")
             return
         }
 
-        Prefs.get(this).edit()
-            .putString(Prefs.KEY_TARGET_ADDRESS, address)
-            .putString(Prefs.KEY_TARGET_NAME, name)
-            .apply()
-
+        Prefs.get(this).edit().putString(Prefs.KEY_TARGET_MAC, mac).apply()
         val serviceIntent = Intent(this, MonitorService::class.java).apply {
-            putExtra(MonitorContract.EXTRA_ADDRESS, address)
-            putExtra(MonitorContract.EXTRA_NAME, name)
+            putExtra(MonitorContract.EXTRA_MAC, mac)
         }
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(serviceIntent)
-            } else {
-                startService(serviceIntent)
-            }
-            statusTitle.text = "Starting monitoring…"
-            statusBody.text = "Keep the earbuds connected while the watcher arms."
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent)
+            else startService(serviceIntent)
+            statusTitle.text = "Starting BLE scan…"
+            statusBody.text = "Watching $mac. Keep the ongoing notification visible."
             startButton.text = "Stop monitoring"
         } catch (error: Exception) {
             showToast("Could not start monitoring: ${error.localizedMessage ?: "check permissions"}")
@@ -253,8 +236,13 @@ class MainActivity : Activity() {
 
     private fun permissionsToRequest(): Array<String> {
         val required = mutableListOf<String>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasBluetoothConnectPermission()) {
-            required += Manifest.permission.BLUETOOTH_CONNECT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
+                required += Manifest.permission.BLUETOOTH_SCAN
+            }
+            if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                required += Manifest.permission.BLUETOOTH_CONNECT
+            }
         }
         if (!hasLocationPermission()) {
             required += Manifest.permission.ACCESS_COARSE_LOCATION
@@ -268,13 +256,8 @@ class MainActivity : Activity() {
         return required.distinct().toTypedArray()
     }
 
-    private fun hasBluetoothConnectPermission(): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-
     private fun hasLocationPermission(): Boolean =
-        checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     override fun onRequestPermissionsResult(
         requestCode: Int,
@@ -282,107 +265,74 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != REQUEST_PERMISSIONS) return
-
-        refreshDevices()
-        if (pendingStartAfterPermission) {
-            pendingStartAfterPermission = false
-            if (permissionsToRequest().isEmpty()) {
-                showToast("Permissions granted. Select your earbuds, then tap Start monitoring.")
-            } else {
-                AlertDialog.Builder(this)
-                    .setTitle("Permissions needed")
-                    .setMessage("Earbud Guard needs Nearby devices, Location, and notification access for this feature. You can enable them in app settings.")
-                    .setPositiveButton("App settings") { _, _ ->
-                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-            }
+        if (requestCode != REQUEST_PERMISSIONS || !pendingPermissionReturn) return
+        pendingPermissionReturn = false
+        if (permissionsToRequest().isEmpty()) {
+            showToast("Permissions granted. Tap Start BLE monitoring again.")
+        } else {
+            AlertDialog.Builder(this)
+                .setTitle("Permissions needed")
+                .setMessage("Nearby devices, precise Location, and notification access are needed for BLE monitoring and the last-location alert.")
+                .setPositiveButton("App settings") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
         }
     }
 
-    private fun refreshDevices() {
-        if (!hasBluetoothConnectPermission()) {
-            pairedDevices = emptyList()
-            setDeviceChoices(listOf("Grant Nearby devices permission to list paired devices"))
-            deviceHint.text = "Tap Start monitoring to grant the permission."
-            return
-        }
-
-        val adapter = getBluetoothAdapter()
-        if (adapter == null) {
-            pairedDevices = emptyList()
-            setDeviceChoices(listOf("Bluetooth is not available"))
-            deviceHint.text = "This Android device has no Bluetooth adapter."
-            return
-        }
-        if (!adapter.isEnabled) {
-            pairedDevices = emptyList()
-            setDeviceChoices(listOf("Bluetooth is turned off"))
-            deviceHint.text = "Turn Bluetooth on, then tap Refresh."
-            return
-        }
-
-        pairedDevices = try {
-            adapter.bondedDevices
-                .toList()
-                .sortedBy { safeDeviceName(it).lowercase(Locale.getDefault()) }
-        } catch (_: SecurityException) {
-            emptyList()
-        }
-
-        if (pairedDevices.isEmpty()) {
-            setDeviceChoices(listOf("No paired devices found"))
-            deviceHint.text = "Pair the earbuds in Android Settings → Bluetooth, then tap Refresh."
-            return
-        }
-
-        val labels = mutableListOf("Choose your earbuds…")
-        labels += pairedDevices.map { device ->
-            val name = safeDeviceName(device)
-            val suffix = try { device.address.takeLast(5) } catch (_: SecurityException) { "" }
-            if (suffix.isBlank()) name else "$name  ··$suffix"
-        }
-        setDeviceChoices(labels)
-        deviceHint.text = "Select the earbuds, then start while they are connected."
-
-        val savedAddress = Prefs.get(this).getString(Prefs.KEY_TARGET_ADDRESS, null)
-        val savedIndex = pairedDevices.indexOfFirst { device ->
-            try { device.address == savedAddress } catch (_: SecurityException) { false }
-        }
-        if (savedIndex >= 0) deviceSpinner.setSelection(savedIndex + 1) else deviceSpinner.setSelection(0)
-    }
-
-    private fun setDeviceChoices(labels: List<String>) {
-        val spinnerAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
-        spinnerAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        deviceSpinner.adapter = spinnerAdapter
-    }
-
-    private fun safeDeviceName(device: BluetoothDevice): String = try {
-        device.name?.takeIf { it.isNotBlank() } ?: "Bluetooth device"
-    } catch (_: SecurityException) {
-        "Bluetooth device"
-    }
-
-    private fun getBluetoothAdapter(): BluetoothAdapter? = try {
+    private fun bluetoothAdapter(): BluetoothAdapter? = try {
         (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
     } catch (_: Exception) {
         null
     }
 
-    private fun updateMonitoringStatus() {
+    private fun normalizeMac(value: String): String? {
+        val normalized = value.trim().replace('-', ':').uppercase(Locale.ROOT)
+        return if (MAC_PATTERN.matches(normalized)) normalized else null
+    }
+
+    private fun refreshStatus() {
+        val prefs = Prefs.get(this)
         val running = isMonitorServiceRunning()
-        val savedName = Prefs.get(this).getString(Prefs.KEY_TARGET_NAME, "your earbuds") ?: "your earbuds"
-        if (running) {
-            statusTitle.text = "Monitoring"
-            statusBody.text = "Watching $savedName. The ongoing notification means the monitor is active."
-            startButton.text = "Stop monitoring"
-        } else {
+        val mac = prefs.getString(Prefs.KEY_TARGET_MAC, "") ?: ""
+        if (!running) {
             statusTitle.text = "Not monitoring"
-            statusBody.text = "Choose your paired earbuds and start monitoring while they are connected."
-            startButton.text = "Start monitoring"
+            statusBody.text = if (mac.isBlank()) {
+                "Enter the earbud’s BLE MAC address and start the watcher."
+            } else {
+                "Last target: $mac. Enter another address or start the watcher."
+            }
+            startButton.text = "Start BLE monitoring"
+        } else {
+            when (prefs.getString(Prefs.KEY_MONITOR_STATUS, STATUS_WAITING)) {
+                STATUS_FOUND -> {
+                    statusTitle.text = "BLE device detected"
+                    statusBody.text = "Watching $mac. An alert fires after 10 seconds without a signal."
+                }
+                STATUS_MISSING -> {
+                    statusTitle.text = "BLE signal missing"
+                    statusBody.text = "No signal from $mac for 10 seconds; the alert has been sent."
+                }
+                STATUS_SCAN_ERROR -> {
+                    statusTitle.text = "BLE scan error"
+                    statusBody.text = "The scanner stopped. Check Bluetooth and restart monitoring."
+                }
+                else -> {
+                    statusTitle.text = "Waiting for BLE signal"
+                    statusBody.text = "Watching $mac; waiting for the first advertisement."
+                }
+            }
+            startButton.text = "Stop monitoring"
+        }
+
+        val lastSeen = prefs.getLong(Prefs.KEY_LAST_SEEN_AT, 0L)
+        if (lastSeen > 0L) {
+            val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(lastSeen))
+            val rssi = prefs.getInt(Prefs.KEY_LAST_RSSI, 0)
+            scanInfo.text = "Last BLE signal: $time  •  RSSI $rssi dBm"
+        } else {
+            scanInfo.text = "No BLE signal recorded yet."
         }
     }
 
@@ -397,16 +347,16 @@ class MainActivity : Activity() {
         val disconnectedAt = prefs.getLong(Prefs.KEY_LAST_DISCONNECTED_AT, 0L)
         val hasLocation = prefs.getBoolean(Prefs.KEY_LAST_HAS_LOCATION, false)
         if (disconnectedAt <= 0L) {
-            lastEventText.text = "No disconnect captured yet."
+            lastEventText.text = "No alert recorded yet."
             mapButton.visibility = View.GONE
             return
         }
 
-        val name = prefs.getString(Prefs.KEY_LAST_DEVICE, "Earbuds") ?: "Earbuds"
+        val mac = prefs.getString(Prefs.KEY_LAST_MAC, "BLE device") ?: "BLE device"
         val time = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
             .format(Date(disconnectedAt))
         if (!hasLocation) {
-            lastEventText.text = "$name disconnected at $time.\nNo phone location fix was available."
+            lastEventText.text = "$mac was not detected at $time. No phone location fix was available."
             mapButton.visibility = View.GONE
             return
         }
@@ -414,7 +364,7 @@ class MainActivity : Activity() {
         val latitude = prefs.getString(Prefs.KEY_LAST_LATITUDE, null)?.toDoubleOrNull()
         val longitude = prefs.getString(Prefs.KEY_LAST_LONGITUDE, null)?.toDoubleOrNull()
         if (latitude == null || longitude == null) {
-            lastEventText.text = "$name disconnected at $time.\nSaved coordinates could not be read."
+            lastEventText.text = "$mac was not detected at $time. Saved coordinates could not be read."
             mapButton.visibility = View.GONE
             return
         }
@@ -423,9 +373,9 @@ class MainActivity : Activity() {
         val locationAt = prefs.getLong(Prefs.KEY_LAST_LOCATION_AT, 0L)
         val accuracy = prefs.getFloat(Prefs.KEY_LAST_ACCURACY, 0f)
         val ageMs = if (locationAt > 0L) (disconnectedAt - locationAt).coerceAtLeast(0L) else 0L
-        val staleNote = if (ageMs > 5 * 60 * 1000L) "\nNote: this is a cached phone location." else ""
+        val staleNote = if (ageMs > 5 * 60 * 1000L) " This is a cached phone location." else ""
         val accuracyNote = if (accuracy > 0f) " (about ±${accuracy.toInt()} m)" else ""
-        lastEventText.text = "$name disconnected at $time.\nPhone location: $coordinates$accuracyNote.$staleNote"
+        lastEventText.text = "$mac was not detected at $time.\nPhone location: $coordinates$accuracyNote.$staleNote"
         mapButton.visibility = View.VISIBLE
     }
 
@@ -434,7 +384,7 @@ class MainActivity : Activity() {
         if (!prefs.getBoolean(Prefs.KEY_LAST_HAS_LOCATION, false)) return
         val latitude = prefs.getString(Prefs.KEY_LAST_LATITUDE, null)?.toDoubleOrNull() ?: return
         val longitude = prefs.getString(Prefs.KEY_LAST_LONGITUDE, null)?.toDoubleOrNull() ?: return
-        val label = Uri.encode("${prefs.getString(Prefs.KEY_LAST_DEVICE, "Earbuds")} last phone location")
+        val label = Uri.encode("${prefs.getString(Prefs.KEY_LAST_MAC, "BLE device")} last phone location")
         val uri = Uri.parse("geo:$latitude,$longitude?q=$latitude,$longitude($label)")
         try {
             startActivity(Intent(Intent.ACTION_VIEW, uri))
@@ -489,6 +439,12 @@ class MainActivity : Activity() {
     }
 
     companion object {
-        private const val REQUEST_PERMISSIONS = 501
+        private const val REQUEST_PERMISSIONS = 502
+        private const val MAC_PATTERN_STRING = "^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$"
+        private val MAC_PATTERN = Regex(MAC_PATTERN_STRING)
+        private const val STATUS_WAITING = "waiting"
+        private const val STATUS_FOUND = "found"
+        private const val STATUS_MISSING = "missing"
+        private const val STATUS_SCAN_ERROR = "scan_error"
     }
 }
