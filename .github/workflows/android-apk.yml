@@ -22,18 +22,33 @@ jobs:
           java-version: "17"
           cache: gradle
 
+      - name: Locate Android project
+        id: project
+        shell: bash
+        run: |
+          if [[ -f "./gradlew" && -d "./app" ]]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+            echo "apk=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+          elif [[ -f "./earbud-guard/gradlew" && -d "./earbud-guard/app" ]]; then
+            echo "dir=earbud-guard" >> "$GITHUB_OUTPUT"
+            echo "apk=earbud-guard/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+          else
+            echo "Could not find gradlew and app/ at the repository root or in ./earbud-guard." >&2
+            exit 1
+          fi
+
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
-        working-directory: earbud-guard
+        working-directory: ${{ steps.project.outputs.dir }}
 
       - name: Build APK
         run: ./gradlew --no-daemon :app:assembleDebug
-        working-directory: earbud-guard
+        working-directory: ${{ steps.project.outputs.dir }}
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: earbud-guard-debug-apk
-          path: earbud-guard/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.project.outputs.apk }}
           if-no-files-found: error
           retention-days: 14
